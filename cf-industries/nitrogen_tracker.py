@@ -47,9 +47,10 @@ LOG_FILE = os.path.join(HERE, "nitrogen_tracker_log.csv")
 MMBTU_PER_MWH = 3.412
 MMBTU_PER_TON_AMMONIA = 33      # rule of thumb for gas feedstock + fuel per metric ton of ammonia
 
-# Thesis check: at a 9% discount rate, CF's price implies ~16-19% operating
-# margins, last seen in 2018-2020 when CF's realized ammonia averaged ~$305/ton.
-AMMONIA_THESIS_FLOOR = 300
+# Thesis check: set from cf_normalized_dcf.py's implied operating margin at a
+# 9% discount rate, matched to the year CF last earned that margin and the
+# realized ammonia price it got that year. Refresh after each quarterly rerun.
+AMMONIA_THESIS_FLOOR = 328      # 2018 realized ammonia; implied margin 16.3-18.6% (Dec 2026) is closest to 2018's 17.3%
 
 SERIES = {
     # key: (yfinance ticker, label, unit)

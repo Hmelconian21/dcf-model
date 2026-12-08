@@ -13,7 +13,10 @@ Free cash flow here is what reaches CF shareholders, not OCF - capex:
     revenue x operating margin x (1 - tax)
     + D&A
     - existing-plant capex
-    - CF's net Blue Point cost (JV capex - partner contributions)
+    - CF's 40% share of Blue Point joint-venture capex (JERA and Mitsui
+      fund the other 60% by ownership; their contributions can run ahead of
+      spending in a given year, so capex x ownership is used, not capex -
+      contributions)
     - distributions to noncontrolling interests (mostly CHS's stake in
       CF Nitrogen), scaled with operating margin
 
@@ -74,6 +77,7 @@ TICKER = "CF"
 BLUE_POINT_CAPEX_TTM = 326e6       # 12 months to 2026-09-30: FY25 $307M - 9M'25 $213M + 9M'26 $232M
 BLUE_POINT_AS_OF = "2026-09-30"    # warns if SEC data is newer than this
 EXISTING_CAPEX_GUIDANCE = 550e6    # CF's 2026 guidance for its existing network
+BLUE_POINT_CF_SHARE = 0.40         # CF 40%, JERA 35%, Mitsui 25%; each funds capex by ownership (10-Q)
 
 TERMINAL_GROWTH = 0.025
 START_GROWTH = 0.025               # flat: margin normalization replaces the cyclical FCF CAGR
@@ -192,7 +196,7 @@ def main():
     inp = {
         "rev": ttm["rev"], "da": ttm["da"], "tax_rate": tax_rate,
         "nci_dist": ttm["nci_dist"], "ttm_opm": ttm["op"] / ttm["rev"],
-        "blue_point_net": BLUE_POINT_CAPEX_TTM - ttm["partner_contrib"],
+        "blue_point_net": BLUE_POINT_CAPEX_TTM * BLUE_POINT_CF_SHARE,
         "spot": base["spot"], "shares": base["shares"], "net_debt": base["net_debt"],
     }
     existing_ttm = ttm["capex"] - BLUE_POINT_CAPEX_TTM
@@ -216,8 +220,8 @@ def main():
 
     print(f"\nInputs: TTM revenue ${inp['rev'] / 1e9:.2f}B, tax {tax_rate:.1%}, D&A ${inp['da'] / 1e6:,.0f}M, "
           f"one-offs removed ${one_offs / 1e6:,.0f}M")
-    print(f"        Blue Point capex ${BLUE_POINT_CAPEX_TTM / 1e6:,.0f}M - partner contributions "
-          f"${ttm['partner_contrib'] / 1e6:,.0f}M = CF net ${inp['blue_point_net'] / 1e6:,.0f}M")
+    print(f"        Blue Point capex ${BLUE_POINT_CAPEX_TTM / 1e6:,.0f}M x CF's {BLUE_POINT_CF_SHARE:.0%} share "
+          f"= CF net ${inp['blue_point_net'] / 1e6:,.0f}M")
     print(f"        NCI distributions ${inp['nci_dist'] / 1e6:,.0f}M at TTM margin; "
           f"price ${inp['spot']:.2f}, {inp['shares'] / 1e6:,.1f}M shares, net debt ${inp['net_debt'] / 1e9:.2f}B")
     print(f"        growth {START_GROWTH:.1%} tapering to terminal {TERMINAL_GROWTH:.1%} over {YEARS} years")
