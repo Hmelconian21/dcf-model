@@ -13,7 +13,7 @@ CF Industries ranked #2 out of the S&P 500 in my [Stock Research System](https:/
 - **Runs a reverse DCF.** It solves for the operating margin the current share price implies, then compares that with history. That answers a better question than "what's it worth?": *what does the market already assume?*
 - **Tests sensitivity** across discount rates and two capex levels (trailing actual and CF's 2026 guidance), reusing `run_dcf()` from `dcf.py`.
 
-**Finding (December 2026):** at a 9% discount rate, CF's $116.81 share price implies roughly 13–15% operating margins: 12.7% with CF's $550M capex guidance and 15.1% at trailing capex. That's at or below 2020's 15.1%, CF's weakest year since 2017, when realized ammonia averaged $271/ton. Realized ammonia was $568, $677 and $532/ton in the first three quarters of 2026, so the price isn't assuming peak conditions will last. It's closer to assuming a trough.
+**Finding (December 2026):** at a 9% discount rate, CF's $116.72 share price implies roughly 13–15% operating margins: 12.7% with CF's $550M capex guidance and 15.0% at trailing capex. That's just below 2020's 15.1%, CF's weakest year since 2017, when realized ammonia averaged $271/ton. Realized ammonia was $568, $677 and $532/ton in the first three quarters of 2026, so the price isn't assuming peak conditions will last. It's closer to assuming a trough.
 
 ## What `nitrogen_tracker.py` does
 
@@ -57,19 +57,19 @@ TTM 2026-09-30     7.94B   42.5%   41.6%   26.2%
 
 Inputs: TTM revenue $7.94B, tax 18.2%, D&A $904M, one-offs removed $282M
         Blue Point capex $326M - partner contributions $391M = CF net $-65M
-        NCI distributions $447M at TTM margin; price $116.81, 146.3M shares, net debt $0.40B
+        NCI distributions $447M at TTM margin; price $116.72, 146.3M shares, net debt $0.40B
 
 === WACC 9.0% | existing-plant capex $676M ===
   1. TTM, ex one-offs    op margin 38.0%  NCI dist $ 409M  FCF $ 2.35B  fair value $  250.98 (+115%)
   2a. 2016-2025 avg      op margin 23.4%  NCI dist $ 251M  FCF $ 1.56B  fair value $  165.44 (+42%)
   2b. 2019-2025 avg      op margin 29.6%  NCI dist $ 318M  FCF $ 1.90B  fair value $  201.69 (+73%)
-  Operating margin implied by $116.81: 15.1%
+  Operating margin implied by $116.72: 15.0%
 
 === WACC 9.0% | existing-plant capex $550M ===
-  1. TTM, ex one-offs    op margin 38.0%  NCI dist $ 409M  FCF $ 2.48B  fair value $  264.56 (+126%)
+  1. TTM, ex one-offs    op margin 38.0%  NCI dist $ 409M  FCF $ 2.48B  fair value $  264.56 (+127%)
   2a. 2016-2025 avg      op margin 23.4%  NCI dist $ 251M  FCF $ 1.69B  fair value $  179.02 (+53%)
   2b. 2019-2025 avg      op margin 29.6%  NCI dist $ 318M  FCF $ 2.02B  fair value $  215.27 (+84%)
-  Operating margin implied by $116.81: 12.7%
+  Operating margin implied by $116.72: 12.7%
 ```
 
 ## Limitations
