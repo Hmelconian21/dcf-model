@@ -20,6 +20,9 @@ USAGE
     python3 dcf.py NVDA --growth 0.15 --years 5 --terminal-growth 0.03 --discount-rate 0.10
     python3 dcf.py NVDA --sensitivity      # prints a grid across growth x discount rate
     python3 dcf.py NVDA --flat-growth      # disable the growth taper, use flat growth instead
+    python3 dcf.py NVDA --use-latest-fcf --solve-growth   # growth the current price implies
+    python3 dcf.py NVDA --blume-beta       # WACC from Blume-adjusted beta (2/3 raw + 1/3 x 1.0)
+    python3 dcf.py NVDA --beta 1.6         # override the reported beta
 
 MODEL IMPROVEMENTS (v2)
 ------------------------
@@ -60,6 +63,9 @@ DEFAULT_COST_OF_DEBT = 0.05       # fallback if we can't derive it from financia
 FALLBACK_GROWTH = 0.08            # used if historical FCF growth can't be computed
 FALLBACK_BETA = 1.2               # used if beta isn't available
 THIN_BASE_THRESHOLD = 0.015       # if base FCF / market cap < 1.5%, flag as a noisy/thin base
+BLUME_RAW_WEIGHT = 2 / 3          # Blume adjustment: 2/3 x raw beta + 1/3 x 1.0 (betas drift toward the market)
+SOLVE_GROWTH_RATES = (0.10, 0.12) # discount rates --solve-growth shows alongside the estimated WACC
+SOLVE_GROWTH_BOUNDS = (-0.5, 10.0)  # search range for the implied starting growth rate (-50% to 1000%)
 
 
 # --------------------------------------------------------------------------
@@ -271,6 +277,24 @@ def estimate_cost_of_debt(interest_expense: float | None, debt_basis: float | No
     return DEFAULT_COST_OF_DEBT, False
 
 
+def resolve_beta(reported: float | None, override: float | None = None,
+                 blume: bool = False) -> tuple[float, str]:
+    """Returns the beta to use in the WACC and a label saying where it came from.
+    An override replaces the reported beta; --blume-beta then adjusts whichever
+    raw beta is in use toward 1.0."""
+    if override is not None:
+        raw, source = override, "--beta"
+    elif reported:
+        raw, source = reported, "reported"
+    else:
+        raw, source = FALLBACK_BETA, "fallback default"
+    if not blume:
+        return raw, {"--beta": "(from --beta)", "reported": "(reported)",
+                     "fallback default": "(fallback default, no beta available)"}[source]
+    adjusted = BLUME_RAW_WEIGHT * raw + (1 - BLUME_RAW_WEIGHT) * 1.0
+    return adjusted, f"(Blume-adjusted from {source} {raw:.2f})"
+
+
 def estimate_wacc(bs: dict, risk_free: float, cost_of_debt: float) -> float:
     beta = bs.get("beta") or FALLBACK_BETA
     cost_of_equity = risk_free + beta * EQUITY_RISK_PREMIUM
@@ -365,7 +389,8 @@ def money_ps(x) -> str:
 def compute_dcf(ticker: str, growth: float | None = None, years: int = DEFAULT_YEARS,
                  discount_rate: float | None = None, terminal_growth: float = DEFAULT_TERMINAL_GROWTH,
                  use_latest_fcf: bool = False, flat_growth: bool = False,
-                 base_years: int = DEFAULT_BASE_YEARS) -> dict:
+                 base_years: int = DEFAULT_BASE_YEARS, beta: float | None = None,
+                 blume_beta: bool = False) -> dict:
     """Fetches + computes everything needed for a DCF valuation and returns
     it as plain data (not printed text), so callers other than the CLI
     (e.g. valuation_model.py) can reuse the model without scraping printed
@@ -379,6 +404,8 @@ def compute_dcf(ticker: str, growth: float | None = None, years: int = DEFAULT_Y
 
     fcf_history = get_free_cash_flows(tk)
     bs = get_balance_sheet_items(tk)
+    bs["beta_reported"] = bs.get("beta")
+    bs["beta"], bs["beta_label"] = resolve_beta(bs["beta_reported"], beta, blume_beta)
     interest_expense, interest_debt_basis = get_interest_expense(tk)
 
     if not bs.get("market_cap") and bs.get("shares_outstanding"):
@@ -446,11 +473,34 @@ def compute_dcf(ticker: str, growth: float | None = None, years: int = DEFAULT_Y
     return data
 
 
+def solve_growth(data: dict, discount_rate: float, target_price: float | None = None) -> float | None:
+    """Reverse DCF: the starting FCF growth rate at which the implied fair value
+    equals target_price (default: the current price), holding every other input
+    from compute_dcf() fixed. Returns None if no rate in SOLVE_GROWTH_BOUNDS gets there."""
+    target = data["spot"] if target_price is None else target_price
+    if not data.get("shares") or data.get("base_fcf", 0) <= 0 or discount_rate <= data["terminal_growth"]:
+        return None
+
+    def implied_price(g: float) -> float:
+        ev = run_dcf(data["base_fcf"], g, data["years"], discount_rate, data["terminal_growth"],
+                     taper=not data["flat_growth"])["enterprise_value"]
+        return (ev - data["net_debt"]) / data["shares"]
+
+    lo, hi = SOLVE_GROWTH_BOUNDS
+    if not implied_price(lo) <= target <= implied_price(hi):
+        return None
+    for _ in range(100):  # bisection; implied price rises monotonically with growth
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if implied_price(mid) < target else (lo, mid)
+    return (lo + hi) / 2
+
+
 def print_report(ticker: str, growth: float | None, years: int, discount_rate: float | None,
                   terminal_growth: float, run_sensitivity: bool, use_latest_fcf: bool, flat_growth: bool,
-                  base_years: int = DEFAULT_BASE_YEARS):
+                  base_years: int = DEFAULT_BASE_YEARS, run_solve_growth: bool = False,
+                  beta: float | None = None, blume_beta: bool = False):
     data = compute_dcf(ticker, growth, years, discount_rate, terminal_growth,
-                        use_latest_fcf, flat_growth, base_years)
+                        use_latest_fcf, flat_growth, base_years, beta, blume_beta)
 
     if data["spot"] is None:
         print(data["error"])
@@ -507,8 +557,7 @@ def print_report(ticker: str, growth: float | None, years: int, discount_rate: f
     print(f"  Cost of debt:             {data['cost_of_debt']*100:.1f}%  "
           f"{'(from actual interest expense / debt)' if data['cod_from_real_data'] else '(fallback default, no interest expense data)'}")
     print(f"  Terminal growth rate:     {terminal_growth*100:.1f}%")
-    if bs.get("beta"):
-        print(f"  Beta (for WACC):          {bs['beta']:.2f}")
+    print(f"  Beta (for WACC):          {bs['beta']:.2f}  {bs['beta_label']}")
     print(f"  Debt used (net debt/WACC): {money(bs['total_debt'])}  ({bs['debt_source']})")
     if bs.get("total_debt_reported") and abs(bs["total_debt_reported"] - bs["total_debt"]) > max(bs["total_debt"] * 0.05, 1e6):
         print(f"  .info reported totalDebt: {money(bs['total_debt_reported'])}  "
@@ -586,6 +635,30 @@ def print_report(ticker: str, growth: float | None, years: int, discount_rate: f
                     row += f"{'N/A':>11}"
             print(row)
 
+    # ---- reverse DCF: growth the current price implies ----
+    if run_solve_growth and shares:
+        print()
+        print("REVERSE DCF: STARTING GROWTH RATE IMPLIED BY THE CURRENT PRICE")
+        print(f"(solves for the growth that makes fair value = {money_ps(data['spot'])}; "
+              f"{'flat growth' if flat_growth else 'tapered to terminal by year ' + str(years)})")
+        print("-" * 78)
+        wacc_label = "--discount-rate" if data["discount_from_arg"] else "estimated WACC"
+        rates = [(used_discount, wacc_label)] + [(r, "") for r in SOLVE_GROWTH_RATES
+                                                 if round(r, 4) != round(used_discount, 4)]
+        print(f"  {'Discount rate':<26}{'Implied growth':>16}{f'Year-{years} FCF':>18}{'vs. base':>10}")
+        for rate, label in rates:
+            name = f"{rate*100:.1f}%" + (f" ({label})" if label else "")
+            g = solve_growth(data, rate)
+            if g is None:
+                print(f"  {name:<26}{'no solution':>16}   (outside {SOLVE_GROWTH_BOUNDS[0]:.0%} to "
+                      f"{SOLVE_GROWTH_BOUNDS[1]:.0%}, or rate <= terminal growth)")
+                continue
+            final_fcf = run_dcf(data["base_fcf"], g, years, rate, terminal_growth,
+                                taper=not flat_growth)["projected_fcf"][-1]
+            print(f"  {name:<26}{g*100:>15.1f}%{money(final_fcf):>18}{final_fcf / data['base_fcf']:>9.1f}x")
+        if data["nonpositive_base"]:
+            print("  (base FCF is not positive, so a growth rate can't be solved for)")
+
     print()
     if flat_growth:
         print("Note: this run used FLAT growth (--flat-growth) — same rate every year,")
@@ -615,10 +688,21 @@ def main():
     parser.add_argument("--base-years", type=int, default=DEFAULT_BASE_YEARS,
                          help=f"Number of trailing years to average for the base FCF. Default: {DEFAULT_BASE_YEARS}. "
                               "Capped automatically to however many years of history are actually available.")
+    parser.add_argument("--solve-growth", action="store_true",
+                        help="Reverse DCF: solve for the starting growth rate the current price implies, "
+                             "at the estimated WACC (or --discount-rate) and at 10%% and 12%%.")
+    parser.add_argument("--beta", type=float, default=None,
+                        help="Override the reported beta used in the WACC, e.g. 1.6.")
+    parser.add_argument("--blume-beta", action="store_true",
+                        help="Use Blume-adjusted beta in the WACC: 2/3 x raw beta + 1/3 x 1.0. "
+                             "Applies to --beta too if given.")
     args = parser.parse_args()
 
     if args.base_years < 1:
         print("--base-years must be at least 1.")
+        sys.exit(1)
+    if args.beta is not None and args.beta < 0:
+        print("--beta must be zero or positive.")
         sys.exit(1)
 
     print_report(
@@ -631,6 +715,9 @@ def main():
         args.use_latest_fcf,
         args.flat_growth,
         args.base_years,
+        run_solve_growth=args.solve_growth,
+        beta=args.beta,
+        blume_beta=args.blume_beta,
     )
 
 

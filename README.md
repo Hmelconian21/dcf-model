@@ -1,6 +1,6 @@
 # DCF Model
 
-A two-stage discounted cash flow model that values any ticker from live yfinance data. It estimates its own WACC, tapers growth down to a terminal rate, and prints a sensitivity grid of fair values.
+A two-stage discounted cash flow model that values any ticker from live yfinance data. It estimates its own WACC, tapers growth down to a terminal rate, prints a sensitivity grid of fair values, and can run in reverse to find the growth rate the current price implies.
 
 ## Sample output
 
@@ -29,8 +29,27 @@ SENSITIVITY: IMPLIED FAIR VALUE PER SHARE
 
 - **Base free cash flow:** operating cash flow minus capex, averaged over the last 3 fiscal years to smooth out one-off years. `--use-latest-fcf` uses the most recent year instead.
 - **Tapered growth:** starts at the company's historical FCF growth rate (CAGR), or 8% when there isn't enough history, and steps down linearly to a 2.5% terminal rate over 5 years. Wall Street's forward estimate is printed as a cross-check and flagged when it differs by more than 10 points.
-- **Estimated WACC:** cost of equity is a 4.5% risk-free rate plus beta × a 5% equity risk premium. Cost of debt is interest expense ÷ debt from the same fiscal year, with an assumed 21% tax rate. Debt excludes lease liabilities.
+- **Estimated WACC:** cost of equity is a 4.5% risk-free rate plus beta × a 5% equity risk premium. Cost of debt is interest expense ÷ debt from the same fiscal year, with an assumed 21% tax rate. Debt excludes lease liabilities. `--beta` overrides the reported beta, and `--blume-beta` uses the Blume adjustment (⅔ × raw beta + ⅓ × 1.0), which pulls extreme betas toward the market's 1.0.
 - **Sensitivity grid:** a 5×5 table of fair value per share, varying growth by ±2 and ±4 points and the discount rate by ±1 and ±2 points. The model also warns when base FCF is under 1.5% of market cap or negative, where DCF output is unreliable.
+- **Reverse DCF:** `--solve-growth` finds the starting growth rate at which fair value equals the current price, holding every other input fixed. It shows the answer at the estimated WACC and at 10% and 12%, with the year-5 FCF that growth implies.
+
+## Example: what growth does NVDA's price imply?
+
+`python3 dcf.py NVDA --use-latest-fcf --solve-growth`, run on 2026-12-08 (trimmed):
+
+```
+  Discount rate used:       15.9%  (estimated WACC)
+  Beta (for WACC):          2.32  (reported)
+
+REVERSE DCF: STARTING GROWTH RATE IMPLIED BY THE CURRENT PRICE
+(solves for the growth that makes fair value = $129.83; tapered to terminal by year 5)
+  Discount rate               Implied growth        Year-5 FCF  vs. base
+  15.9% (estimated WACC)               83.7%  $523,071,585,953      5.4x
+  10.0%                                44.5%  $267,611,761,727      2.8x
+  12.0%                                59.1%  $348,591,335,644      3.6x
+```
+
+NVDA's reported beta of 2.32 gives a 15.9% WACC, and at that rate the price needs FCF to grow 84% in year 1 and reach 5.4× today's $96.7B by year 5. At 10% the same price needs 44.5%. The answer depends more on the discount rate than on the growth view, so it's worth checking whether a beta that high fits a $3 trillion company. With `--blume-beta`, beta falls to 1.88, the WACC to 13.8%, and the implied growth to 70.7%.
 
 ## How to run it
 
@@ -44,6 +63,8 @@ pip install -r requirements.txt
 python3 dcf.py MSFT                       # base case
 python3 dcf.py MSFT --sensitivity         # add the growth × discount-rate grid
 python3 dcf.py MSFT --growth 0.10 --discount-rate 0.09 --terminal-growth 0.03
+python3 dcf.py NVDA --use-latest-fcf --solve-growth   # growth the current price implies
+python3 dcf.py NVDA --blume-beta          # WACC from Blume-adjusted beta; --beta 1.6 to override
 python3 dcf.py --help                     # all options, incl. --years, --flat-growth
 python3 cf-industries/cf_normalized_dcf.py   # CF case study (see cf-industries/README.md)
 ```
