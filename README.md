@@ -45,7 +45,12 @@ python3 dcf.py MSFT                       # base case
 python3 dcf.py MSFT --sensitivity         # add the growth × discount-rate grid
 python3 dcf.py MSFT --growth 0.10 --discount-rate 0.09 --terminal-growth 0.03
 python3 dcf.py --help                     # all options, incl. --years, --flat-growth
+python3 cf-industries/cf_normalized_dcf.py   # CF case study (see cf-industries/README.md)
 ```
+
+## Case study: CF Industries
+
+[`cf-industries/`](cf-industries/) applies the model to a business where a plain DCF breaks: a nitrogen-fertilizer producer at a cyclical peak. It values CF on normalized operating margins, builds the cash flow that actually reaches shareholders, and runs a reverse DCF to find the margin the share price implies. A companion tracker follows the gas spread, urea and corn prices behind that margin. [Read the case study →](cf-industries/README.md)
 
 *Educational tool, not investment advice.*
 

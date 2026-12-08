@@ -1,0 +1,10 @@
+period,end_date,ammonia,urea,uan,gas_cost_mmbtu,source
+FY2018,2018-12-31,328,,,,FY2020 10-K (via search summary)
+FY2019,2019-12-31,317,,,,FY2020 10-K (via search summary)
+FY2020,2020-12-31,271,,,,FY2020 10-K (via search summary)
+FY2023,2023-12-31,474,399,286,3.67,FY2025 10-K
+FY2024,2024-12-31,425,354,248,2.40,FY2025 10-K
+FY2025,2025-12-31,473,433,311,3.31,FY2025 10-K
+Q2 2025,2025-06-30,452,460,321,3.36,Q2 2026 earnings release
+Q1 2026,2026-03-31,568,,,,Q1 2026 earnings release (via search summary)
+Q2 2026,2026-06-30,677,593,441,3.37,Q2 2026 earnings release
