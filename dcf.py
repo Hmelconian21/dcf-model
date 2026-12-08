@@ -21,7 +21,8 @@ USAGE
     python3 dcf.py NVDA --sensitivity      # prints a grid across growth x discount rate
     python3 dcf.py NVDA --flat-growth      # disable the growth taper, use flat growth instead
     python3 dcf.py NVDA --use-latest-fcf --solve-growth   # growth the current price implies
-    python3 dcf.py NVDA --blume-beta       # WACC from Blume-adjusted beta (2/3 raw + 1/3 x 1.0)
+    python3 dcf.py NVDA --blume            # WACC from Blume-adjusted beta (0.67 x raw + 0.33)
+    python3 dcf.py NVDA --ttm              # base FCF = trailing four quarters
     python3 dcf.py NVDA --beta 1.6         # override the reported beta
 
 MODEL IMPROVEMENTS (v2)
@@ -47,6 +48,7 @@ MODEL IMPROVEMENTS (v2)
 
 import sys
 import argparse
+import datetime
 import logging
 import statistics
 
@@ -63,7 +65,9 @@ DEFAULT_COST_OF_DEBT = 0.05       # fallback if we can't derive it from financia
 FALLBACK_GROWTH = 0.08            # used if historical FCF growth can't be computed
 FALLBACK_BETA = 1.2               # used if beta isn't available
 THIN_BASE_THRESHOLD = 0.015       # if base FCF / market cap < 1.5%, flag as a noisy/thin base
-BLUME_RAW_WEIGHT = 2 / 3          # Blume adjustment: 2/3 x raw beta + 1/3 x 1.0 (betas drift toward the market)
+BLUME_RAW_WEIGHT = 0.67           # Blume adjustment: 0.67 x raw beta + 0.33 x 1.0 (betas drift toward the market)
+TTM_STALE_DAYS = 122              # --ttm warns when the latest quarter ended more than ~4 months ago
+TTM_MAX_QUARTER_GAP_DAYS = 100    # consecutive quarter-ends further apart than this mean a quarter is missing
 SOLVE_GROWTH_RATES = (0.10, 0.12) # discount rates --solve-growth shows alongside the estimated WACC
 SOLVE_GROWTH_BOUNDS = (-0.5, 10.0)  # search range for the implied starting growth rate (-50% to 1000%)
 
@@ -109,6 +113,61 @@ def get_free_cash_flows(tk: yf.Ticker) -> list[float]:
     fcf = (ocf - capex.abs()).dropna()
     fcf = fcf.sort_index()  # oldest -> newest
     return [float(x) for x in fcf.tolist()]
+
+
+def get_ttm_fcf(tk: yf.Ticker, today: datetime.date | None = None) -> dict:
+    """Trailing-twelve-month FCF: operating cash flow minus capex, summed over
+    the 4 most recent quarters of yfinance's quarterly cash flow statement.
+    'usable' is False when fewer than 4 consecutive, complete quarters exist;
+    'warnings' lists every problem found (missing quarters, stale data)."""
+    today = today or datetime.date.today()
+    out = {"usable": False, "fcf": None, "quarters": [], "latest_end": None, "warnings": []}
+    try:
+        cf = tk.quarterly_cashflow
+    except Exception:
+        cf = None
+    if cf is None or cf.empty:
+        out["warnings"].append("No quarterly cash flow data available.")
+        return out
+
+    def find_row(names):
+        return next((cf.loc[n] for n in names if n in cf.index), None)
+
+    ocf = find_row(["Operating Cash Flow", "Total Cash From Operating Activities",
+                    "Cash Flow From Continuing Operating Activities"])
+    capex = find_row(["Capital Expenditure", "Capital Expenditures", "Purchase Of PPE"])
+    if ocf is None or capex is None:
+        out["warnings"].append("Quarterly cash flow lacks an operating cash flow or capex row.")
+        return out
+
+    ends = sorted(cf.columns, reverse=True)[:4]  # newest first
+    out["latest_end"] = ends[0].date()
+    for end in ends:
+        o, c = ocf.get(end), capex.get(end)
+        missing = o is None or c is None or o != o or c != c  # x != x is True for NaN
+        out["quarters"].append({"end": end.date(), "fcf": None if missing else float(o) - abs(float(c))})
+        if missing:
+            out["warnings"].append(f"Quarter ending {end.date()} is missing operating cash flow or capex.")
+
+    if len(ends) < 4:
+        out["warnings"].append(f"Only {len(ends)} quarter(s) of cash flow available; TTM needs 4.")
+    for newer, older in zip(ends, ends[1:]):
+        gap = (newer - older).days
+        if gap > TTM_MAX_QUARTER_GAP_DAYS:
+            out["warnings"].append(f"{gap} days between quarters ending {older.date()} and "
+                                   f"{newer.date()}: a quarter is missing.")
+
+    age = (today - out["latest_end"]).days
+    if age > TTM_STALE_DAYS:
+        out["warnings"].append(f"Latest quarter ended {out['latest_end']} ({age} days ago, over 4 months); "
+                               "a newer quarter has probably been reported but isn't in yfinance yet.")
+
+    complete = len(ends) == 4 and all(q["fcf"] is not None for q in out["quarters"]) and \
+        not any("a quarter is missing" in w for w in out["warnings"])
+    if complete:
+        out["usable"] = True
+        out["fcf"] = sum(q["fcf"] for q in out["quarters"])
+    return out
 
 
 def _safe_float(x) -> float | None:
@@ -278,21 +337,20 @@ def estimate_cost_of_debt(interest_expense: float | None, debt_basis: float | No
 
 
 def resolve_beta(reported: float | None, override: float | None = None,
-                 blume: bool = False) -> tuple[float, str]:
-    """Returns the beta to use in the WACC and a label saying where it came from.
-    An override replaces the reported beta; --blume-beta then adjusts whichever
-    raw beta is in use toward 1.0."""
+                 blume: bool = False) -> dict:
+    """Works out the beta for the WACC. An override replaces the reported beta;
+    --blume then adjusts whichever raw beta is in use toward 1.0. Returns the
+    raw beta and its source, the Blume-adjusted beta (None unless --blume), and
+    the beta actually used."""
     if override is not None:
-        raw, source = override, "--beta"
+        raw, source = override, "from --beta"
     elif reported:
         raw, source = reported, "reported"
     else:
-        raw, source = FALLBACK_BETA, "fallback default"
-    if not blume:
-        return raw, {"--beta": "(from --beta)", "reported": "(reported)",
-                     "fallback default": "(fallback default, no beta available)"}[source]
-    adjusted = BLUME_RAW_WEIGHT * raw + (1 - BLUME_RAW_WEIGHT) * 1.0
-    return adjusted, f"(Blume-adjusted from {source} {raw:.2f})"
+        raw, source = FALLBACK_BETA, "fallback default, no beta available"
+    adjusted = BLUME_RAW_WEIGHT * raw + (1 - BLUME_RAW_WEIGHT) * 1.0 if blume else None
+    return {"raw": raw, "source": source, "adjusted": adjusted,
+            "used": adjusted if blume else raw}
 
 
 def estimate_wacc(bs: dict, risk_free: float, cost_of_debt: float) -> float:
@@ -390,7 +448,7 @@ def compute_dcf(ticker: str, growth: float | None = None, years: int = DEFAULT_Y
                  discount_rate: float | None = None, terminal_growth: float = DEFAULT_TERMINAL_GROWTH,
                  use_latest_fcf: bool = False, flat_growth: bool = False,
                  base_years: int = DEFAULT_BASE_YEARS, beta: float | None = None,
-                 blume_beta: bool = False) -> dict:
+                 blume_beta: bool = False, ttm: bool = False) -> dict:
     """Fetches + computes everything needed for a DCF valuation and returns
     it as plain data (not printed text), so callers other than the CLI
     (e.g. valuation_model.py) can reuse the model without scraping printed
@@ -404,8 +462,8 @@ def compute_dcf(ticker: str, growth: float | None = None, years: int = DEFAULT_Y
 
     fcf_history = get_free_cash_flows(tk)
     bs = get_balance_sheet_items(tk)
-    bs["beta_reported"] = bs.get("beta")
-    bs["beta"], bs["beta_label"] = resolve_beta(bs["beta_reported"], beta, blume_beta)
+    bs["beta_info"] = resolve_beta(bs.get("beta"), beta, blume_beta)
+    bs["beta"] = bs["beta_info"]["used"]
     interest_expense, interest_debt_basis = get_interest_expense(tk)
 
     if not bs.get("market_cap") and bs.get("shares_outstanding"):
@@ -426,6 +484,13 @@ def compute_dcf(ticker: str, growth: float | None = None, years: int = DEFAULT_Y
     base_fcf = latest_fcf if use_latest_fcf else avg_fcf
     base_label = "most recent year" if use_latest_fcf else f"{len(recent_years)}-yr average"
 
+    data["ttm"] = None
+    if ttm:
+        data["ttm"] = get_ttm_fcf(tk)
+        if data["ttm"]["usable"]:
+            base_fcf = data["ttm"]["fcf"]
+            base_label = f"TTM, 4 quarters to {data['ttm']['latest_end']}"
+
     market_cap = bs.get("market_cap")
     base_fcf_ratio = base_fcf / market_cap if market_cap and base_fcf > 0 else None
 
@@ -435,6 +500,7 @@ def compute_dcf(ticker: str, growth: float | None = None, years: int = DEFAULT_Y
 
     cost_of_debt, cod_from_real_data = estimate_cost_of_debt(interest_expense, interest_debt_basis)
     wacc = estimate_wacc(bs, DEFAULT_RISK_FREE_RATE, cost_of_debt)
+    data["cost_of_equity"] = DEFAULT_RISK_FREE_RATE + bs["beta"] * EQUITY_RISK_PREMIUM
     used_discount = discount_rate if discount_rate is not None else wacc
 
     data.update({
@@ -498,9 +564,9 @@ def solve_growth(data: dict, discount_rate: float, target_price: float | None = 
 def print_report(ticker: str, growth: float | None, years: int, discount_rate: float | None,
                   terminal_growth: float, run_sensitivity: bool, use_latest_fcf: bool, flat_growth: bool,
                   base_years: int = DEFAULT_BASE_YEARS, run_solve_growth: bool = False,
-                  beta: float | None = None, blume_beta: bool = False):
+                  beta: float | None = None, blume_beta: bool = False, ttm: bool = False):
     data = compute_dcf(ticker, growth, years, discount_rate, terminal_growth,
-                        use_latest_fcf, flat_growth, base_years, beta, blume_beta)
+                        use_latest_fcf, flat_growth, base_years, beta, blume_beta, ttm)
 
     if data["spot"] is None:
         print(data["error"])
@@ -519,6 +585,22 @@ def print_report(ticker: str, growth: float | None, years: int, discount_rate: f
     print(f"{data['avg_fcf_years']}-yr average FCF:      {money(data['avg_fcf'])}")
     print(f"Using as base ({data['base_label']}): {money(data['base_fcf'])}")
     print(f"FCF history (oldest -> newest): {', '.join(money(x) for x in data['fcf_history'])}")
+
+    # ---- TTM base: which quarters were summed, and any problems ----
+    ttm_info = data.get("ttm")
+    if ttm_info:
+        print()
+        print("TTM FREE CASH FLOW (operating cash flow - capex, last 4 quarters)")
+        for q in ttm_info["quarters"]:
+            print(f"  Quarter ending {q['end']}:  {money(q['fcf']) if q['fcf'] is not None else 'MISSING'}")
+        if ttm_info["latest_end"]:
+            print(f"  Latest quarter ended:   {ttm_info['latest_end']}")
+        if ttm_info["usable"]:
+            print(f"  TTM FCF (base):         {money(ttm_info['fcf'])}")
+        for w in ttm_info["warnings"]:
+            print(f"  ⚠ {w}")
+        if not ttm_info["usable"]:
+            print(f"  ⚠ TTM can't be computed reliably, so the base falls back to the {data['base_label']}.")
 
     # ---- flag a thin/noisy base ----
     if data["thin_base"]:
@@ -557,7 +639,13 @@ def print_report(ticker: str, growth: float | None, years: int, discount_rate: f
     print(f"  Cost of debt:             {data['cost_of_debt']*100:.1f}%  "
           f"{'(from actual interest expense / debt)' if data['cod_from_real_data'] else '(fallback default, no interest expense data)'}")
     print(f"  Terminal growth rate:     {terminal_growth*100:.1f}%")
-    print(f"  Beta (for WACC):          {bs['beta']:.2f}  {bs['beta_label']}")
+    beta_info = bs["beta_info"]
+    print(f"  Beta, raw:                {beta_info['raw']:.2f}  ({beta_info['source']})")
+    if beta_info["adjusted"] is not None:
+        print(f"  Beta, Blume-adjusted:     {beta_info['adjusted']:.2f}  "
+              f"({BLUME_RAW_WEIGHT:.2f} x raw + {1 - BLUME_RAW_WEIGHT:.2f}; used in WACC)")
+    print(f"  Estimated WACC:           {data['wacc']*100:.1f}%  (cost of equity {data['cost_of_equity']*100:.1f}% "
+          f"at beta {bs['beta']:.2f}){'  -- not used, --discount-rate overrides it' if data['discount_from_arg'] else ''}")
     print(f"  Debt used (net debt/WACC): {money(bs['total_debt'])}  ({bs['debt_source']})")
     if bs.get("total_debt_reported") and abs(bs["total_debt_reported"] - bs["total_debt"]) > max(bs["total_debt"] * 0.05, 1e6):
         print(f"  .info reported totalDebt: {money(bs['total_debt_reported'])}  "
@@ -693,10 +781,17 @@ def main():
                              "at the estimated WACC (or --discount-rate) and at 10%% and 12%%.")
     parser.add_argument("--beta", type=float, default=None,
                         help="Override the reported beta used in the WACC, e.g. 1.6.")
-    parser.add_argument("--blume-beta", action="store_true",
-                        help="Use Blume-adjusted beta in the WACC: 2/3 x raw beta + 1/3 x 1.0. "
+    parser.add_argument("--blume", "--blume-beta", dest="blume_beta", action="store_true",
+                        help="Use Blume-adjusted beta in the WACC: 0.67 x raw beta + 0.33. "
                              "Applies to --beta too if given.")
+    parser.add_argument("--ttm", action="store_true",
+                        help="Use trailing-twelve-month FCF (last 4 quarters of operating cash flow - capex) "
+                             "as the base. Warns if the latest quarter is over 4 months old or a quarter is missing.")
     args = parser.parse_args()
+
+    if args.ttm and args.use_latest_fcf:
+        print("Use either --ttm or --use-latest-fcf, not both.")
+        sys.exit(1)
 
     if args.base_years < 1:
         print("--base-years must be at least 1.")
@@ -718,6 +813,7 @@ def main():
         run_solve_growth=args.solve_growth,
         beta=args.beta,
         blume_beta=args.blume_beta,
+        ttm=args.ttm,
     )
 
 
