@@ -71,8 +71,8 @@ import statement_analyzer as sa  # noqa: E402
 TICKER = "CF"
 
 # --- inputs not available as XBRL facts; refresh from CF's earnings releases ---
-BLUE_POINT_CAPEX_TTM = 360e6       # 12 months to 2026-06-30: FY25 $307M - H1'25 ~$90M + H1'26 $143M
-BLUE_POINT_AS_OF = "2026-06-30"    # warns if SEC data is newer than this
+BLUE_POINT_CAPEX_TTM = 326e6       # 12 months to 2026-09-30: FY25 $307M - 9M'25 $213M + 9M'26 $232M
+BLUE_POINT_AS_OF = "2026-09-30"    # warns if SEC data is newer than this
 EXISTING_CAPEX_GUIDANCE = 550e6    # CF's 2026 guidance for its existing network
 
 TERMINAL_GROWTH = 0.025

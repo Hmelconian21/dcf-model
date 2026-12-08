@@ -41,6 +41,12 @@ git clone https://github.com/Hmelconian21/Stock-Research-System.git
 export SEC_USER_AGENT_EMAIL=you@example.com
 ```
 
+## Limitations
+
+- **Revenue is held at trailing-twelve-month levels,** which reflect cycle-high nitrogen prices. Applying average margins to peak revenue still overstates normalized cash flow, so the scenario fair values lean high. Normalizing revenue (volume × mid-cycle price) would be the next refinement.
+- **Blue Point's earnings aren't modeled.** Its construction capex is subtracted, but the plant's cash flows after it starts up (planned for 2029) aren't added, which biases the value low.
+- **The tracker's gas-cost advantage** uses a rule of thumb of ~33 MMBtu per ton of ammonia, not CF's disclosed usage.
+
 ## Keeping it current
 
 Two inputs aren't tagged in CF's XBRL data and are updated by hand from each earnings release. The scripts warn when they go stale.
@@ -48,6 +54,6 @@ Two inputs aren't tagged in CF's XBRL data and are updated by hand from each ear
 - `BLUE_POINT_CAPEX_TTM` in `cf_normalized_dcf.py`: Blue Point joint-venture capex over the last twelve months.
 - A new row in `cf_realized_prices.csv`: average selling price per ton by product, and natural-gas cost per MMBtu.
 
-Current inputs run through Q2 2026.
+Current inputs run through Q3 2026 (reported November 4, 2026).
 
 *Educational tool, not investment advice.*
